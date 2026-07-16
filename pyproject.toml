@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orbit-interceptor"
+version = "0.3.1"
+description = "Milestone 1.1: headless orbital propagation, targeted rendezvous, and PySide6/PyVista flight-path visualization"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = {text = "MIT"}
+authors = [{name = "Orbit Interceptor Project"}]
+dependencies = [
+  "numpy>=1.26,<2.5",
+  "scipy>=1.11,<2",
+]
+
+[project.optional-dependencies]
+ui = [
+  "PySide6>=6.7,<7",
+  "pyvista>=0.44,<1",
+  "pyvistaqt>=0.11,<1",
+]
+dev = [
+  "pytest>=8,<10",
+  "ruff>=0.9,<1",
+]
+full = [
+  "PySide6>=6.7,<7",
+  "pyvista>=0.44,<1",
+  "pyvistaqt>=0.11,<1",
+  "pytest>=8,<10",
+  "ruff>=0.9,<1",
+]
+
+[project.scripts]
+orbit-interceptor = "orbit_interceptor.gui:launch"
+orbit-interceptor-simulate = "orbit_interceptor.cli.simulate:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = [
+  "ignore:Setting the shape on a NumPy array has been deprecated.*:DeprecationWarning:vtkmodules.util.numpy_support",
+]
+markers = ["ui: tests requiring the optional Qt and visualization dependencies"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
