@@ -1,104 +1,105 @@
-# Milestone 1.1 Test Results
+# Milestone 2 Test Results
 
-## Automated checks
+## Environment available for this release build
 
-### Core, physics, CLI, packaging-contract, and repository suite
+- Linux container
+- Python 3.13 used only to execute source tests with the package's Python-version guard bypassed for wheel smoke installation
+- Project runtime declaration remains Python `>=3.11,<3.13`
+- PySide6/PyVista available for injected-renderer Qt tests
+- No Windows desktop or hardware OpenGL scene was available
 
-```text
-17 passed, 1 optional GUI module skipped
-```
+## Automated source tests
 
-The optional module is skipped during the ordinary core run and executed separately with `ORBIT_INTERCEPTOR_UI_TEST=1`.
-
-### Optional GUI-contract suite
-
-```text
-5 passed
-```
-
-The GUI tests use the real `MainWindow` and QThread workflow with an injected non-rendering plotter. They verify:
-
-- Scenario tab scroll behavior
-- automatic-intercept controls and manual-table disabling
-- exact chaser and target arrays sent to the rendered path actors
-- upper and lower spin-button hit regions
-- safe cancellation and thread joining during close
-- complete button-triggered propagation through QThread
-- successful rendezvous result and rendezvous-marker creation
-
-### Static and package checks
-
-- `ruff check src tests`: passed
-- `python -m compileall src tests`: passed
-- source wheel build: passed
-- wheel contents imported from a fresh extraction directory: passed
-- headless CLI demonstration: passed
-- mission JSON and trajectory NPZ round trips: passed
-
-## Default rendezvous numerical result
-
-For `examples/milestone1_demo.json` with J2 enabled:
+Core, physics, serialization, CLI, repository, Lambert-control, comparison, and manual-plan tests:
 
 ```text
-Duration:                 2700 s
-Samples:                  450
-Generated maneuvers:      2
-Total ideal delta-v:      93.038762 m/s
-Propellant used:          14.606334 kg
-Final separation:         0.000094 m
-Final relative speed:     0.000000105 m/s
-Minimum transfer altitude: above configured 120 km limit
+21 passed, 1 optional UI module skipped
 ```
 
-The automatic planner begins with a zero-revolution Lambert solution and differentially corrects the departure velocity under the same native J2/drag model used for final propagation.
+The skip is intentional when `ORBIT_INTERCEPTOR_UI_TEST` is not set.
 
-## Flight-path visibility check
-
-The default targeted chaser path was compared against an unforced coast from the same initial chaser state:
+Injected-renderer Qt tests:
 
 ```text
-Maximum targeted-versus-coast position difference: 352.664 km
-Unforced final target separation:                   352.664 km
-Targeted final separation:                          0.000094 m
+8 passed
 ```
 
-This confirms that the magenta flight path is not merely overlapping the cyan reference orbit and that the endpoint is a real numerical intercept.
+The GUI-contract suite verifies:
 
-## Propulsion-accounting checks
+- scrollable Scenario and Maneuvers tabs;
+- reliable upper and lower spin buttons;
+- exact engine states supplied to the flight-path actors;
+- generated automatic maneuvers displayed in the table;
+- automatic burns copied into editable manual controls;
+- editing, duplicating, and removing maneuver rows;
+- disabled-row persistence and exclusion from propagation;
+- manual-plan propagation through the worker thread;
+- green comparison-baseline rendering;
+- baseline/current/delta metric population;
+- cancellation and deterministic QThread shutdown.
 
-Automated tests verify that:
-
-- lowering thrust increases the reported full-thrust burn duration;
-- increasing specific impulse decreases propellant consumption;
-- insufficient propellant rejects an automatic intercept;
-- changing thrust alone does not alter an ideal impulsive path.
-
-The last behavior is intentional. Continuous finite-thrust acceleration is not represented by the Milestone 1 impulsive model.
-
-## Reported installation issues addressed
-
-### VTK/NumPy warning
-
-The project now requires:
+Static checks:
 
 ```text
-numpy>=1.26,<2.5
+Ruff: All checks passed
+Python compileall: Passed
 ```
 
-and filters the known `vtkmodules.util.numpy_support` shape-assignment deprecation during tests.
+## Numerical verification
 
-### Linux GitHub Actions `libEGL.so.1`
-
-The UI workflow now installs:
+Default automatic Lambert rendezvous with J2 enabled:
 
 ```text
-libegl1
-libgl1
-libxkbcommon-x11-0
+Final separation:       0.000094208 m
+Final relative speed:   0.000000105 m/s
+Total ideal delta-v:   93.038761912 m/s
+Propellant used:       14.606334056 kg
+Generated maneuvers:    2
 ```
 
-before installing and importing the Qt/PyVista dependencies. The `pyvistaqt` import is also lazy in production code so injected-renderer tests do not import it unnecessarily.
+Automatic-to-manual replay:
 
-## Environment limitation
+```text
+Maximum position difference: 0.0 m
+Maximum velocity difference: 0.0 m/s
+```
 
-The source was exercised in the available container using Python 3.13 through direct source paths because the project intentionally declares Python 3.11–3.12 support. Python 3.11 syntax compatibility was checked with Ruff's `py311` target. The actual Windows installer and hardware-rendered VTK scene still require user verification on Windows.
+This confirms that the copied manual plan reproduces the exact automatic trajectory when no controls are changed.
+
+Delayed-departure test:
+
+```text
+Departure time:       300 s
+Branch:               short-way
+Direction:            prograde
+Final separation:     0.000041439 m
+Total ideal delta-v: 115.351665147 m/s
+```
+
+Compared with the default immediate-departure baseline, the delayed case required:
+
+```text
++22.312903235 m/s delta-v
+```
+
+## Wheel verification
+
+A `0.4.0` wheel was built successfully. It was installed into a clean target directory and completed a headless delayed-departure rendezvous, confirming:
+
+- package imports;
+- version metadata;
+- mission creation;
+- native propagation;
+- Lambert targeting;
+- trajectory metadata generation.
+
+## Not verified in this environment
+
+The following require the user's Windows system:
+
+- real PyVista/VTK hardware rendering;
+- visual appearance and camera interaction;
+- Windows batch-file execution under Python 3.11 or 3.12;
+- keyboard/mouse behavior with the user's display scaling and GPU driver.
+
+Use `docs/TESTING_CHECKLIST.md` to record those results.

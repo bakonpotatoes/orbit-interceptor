@@ -1,4 +1,4 @@
-"""Orbital mechanics utilities used by the native Milestone 1 engine."""
+"""Orbital mechanics utilities used by the native propagation engine."""
 
 from .coordinates import (
     FRAME_GLOSSARY,

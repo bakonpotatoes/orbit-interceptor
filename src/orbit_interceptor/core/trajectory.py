@@ -75,6 +75,36 @@ class TrajectorySolution:
     def final_relative_speed_m_s(self) -> float:
         return float(np.linalg.norm(self.chaser_velocity_eci_m_s[-1] - self.target_velocity_eci_m_s[-1]))
 
+    @property
+    def total_delta_v_m_s(self) -> float:
+        if self.maneuver_delta_v_eci_m_s.size == 0:
+            return 0.0
+        return float(np.linalg.norm(self.maneuver_delta_v_eci_m_s, axis=1).sum())
+
+    @property
+    def propellant_used_kg(self) -> float:
+        if "propellant_used_kg" in self.metadata:
+            return float(self.metadata["propellant_used_kg"])
+        return float(self.chaser_mass_kg[0] - self.chaser_mass_kg[-1])
+
+    @property
+    def rendezvous_time_s(self) -> float:
+        return float(self.metadata.get("rendezvous_time_s", self.time_s[-1]))
+
+    @property
+    def rendezvous_index(self) -> int:
+        return self.nearest_index(self.rendezvous_time_s)
+
+    @property
+    def rendezvous_separation_m(self) -> float:
+        index = self.rendezvous_index
+        return float(np.linalg.norm(self.chaser_position_eci_m[index] - self.target_position_eci_m[index]))
+
+    @property
+    def rendezvous_relative_speed_m_s(self) -> float:
+        index = self.rendezvous_index
+        return float(np.linalg.norm(self.chaser_velocity_eci_m_s[index] - self.target_velocity_eci_m_s[index]))
+
     def nearest_index(self, elapsed_s: float) -> int:
         return int(np.clip(np.searchsorted(self.time_s, elapsed_s), 0, self.time_s.size - 1))
 

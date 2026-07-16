@@ -16,19 +16,23 @@ def test_github_ready_files_exist():
         "pyproject.toml",
         "setup_windows.bat",
         "run_app.bat",
-        "examples/milestone1_demo.json",
+        "examples/milestone2_lambert_demo.json",
+        "examples/milestone2_manual_plan.json",
     ]
     for relative in required:
         assert (ROOT / relative).is_file(), relative
 
 
-def test_gui_contract_contains_named_thread_and_flight_path_actor():
+def test_gui_contract_contains_named_thread_flight_path_and_milestone2_controls():
     source = (ROOT / "src/orbit_interceptor/gui/main_window.py").read_text(encoding="utf-8")
     assert 'thread.setObjectName("NativeTrajectoryPropagationThread")' in source
     assert 'name="Chaser flight path"' in source
     assert "window.showMaximized()" in source
     assert "def closeEvent" in source
     assert "QScrollArea" in source
+    assert "Copy solution to manual editor" in source
+    assert "Propagate manual maneuver plan" in source
+    assert 'name="Comparison flight path"' in source
 
 
 def test_engine_layer_does_not_import_qt_or_pyvista():

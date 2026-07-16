@@ -17,6 +17,9 @@ def test_mission_json_round_trip(tmp_path):
     assert loaded.simulation.auto_intercept is True
     assert loaded.simulation.match_target_velocity is True
     assert loaded.simulation.burns == []
+    assert loaded.simulation.intercept_departure_s == mission.simulation.intercept_departure_s
+    assert loaded.simulation.intercept_branch == mission.simulation.intercept_branch
+    assert loaded.simulation.intercept_direction == mission.simulation.intercept_direction
 
 
 def test_legacy_scenario_only_json_is_accepted():

@@ -1,36 +1,45 @@
 # Changelog
 
-## 0.3.1 — Milestone 1.1 interception correction
-
-### Fixed
-
-- Replaced the non-intercepting demonstration burn with a genuine automatically targeted rendezvous.
-- Added zero-revolution Lambert targeting followed by J2/drag differential correction.
-- Added an optional final velocity-match impulse, producing near-zero final relative velocity.
-- Added minimum-transfer-altitude screening for automatic solutions.
-- Added rocket-equation propellant depletion for every ideal impulsive maneuver.
-- Added per-burn propellant and full-thrust duration estimates.
-- Added a visible rendezvous marker when final separation is below 1 km.
-- Constrained NumPy to `<2.5` and filtered the known VTK NumPy-shape deprecation warning.
-- Added Linux CI installation of `libegl1`, `libgl1`, and `libxkbcommon-x11-0`.
-- Made `pyvistaqt` import lazy so injected-renderer tests do not import it unnecessarily.
-- Updated optional import handling for pytest 9.
-
-### Clarified
-
-- Milestone 1 is an ideal impulsive model. Thrust affects the reported burn-duration estimate, while mass and Isp affect propellant use. Continuous thrust will be implemented in a later milestone.
-
-## 0.3.0 — Milestone 1
+## 0.4.0 — Milestone 2
 
 ### Added
 
-- Backend-neutral `MissionDefinition` and `TrajectorySolution` contracts
-- Native SciPy DOP853 Cartesian propagation
-- Earth central gravity, J2, and optional exponential drag
-- Exact-epoch manual impulses in ECI and RTN
-- Synchronized target and chaser histories
-- NPZ save/load and headless CLI
-- Separate reference-orbit and propagated-path rendering
-- Maximized startup, scrollable Scenario tab, and reliable spin controls
-- Named Qt worker thread, cooperative cancellation, and safe close behavior
-- GitHub Actions and Windows local-venv installer
+- Explicit Automatic Lambert and Manual maneuver modes.
+- Configurable predeparture coast time.
+- Automatic, short-way, and long-way Lambert branch selection.
+- Automatic, prograde, and retrograde transfer-direction selection.
+- Read-only table populated with generated automatic maneuvers.
+- Exact maneuver definitions stored in trajectory metadata.
+- One-click copy of automatic burns into the manual editor.
+- Editable manual controls for enable state, epoch, frame, components, magnitude, and label.
+- Add, duplicate, remove, and manual-propagation actions.
+- Backend-neutral trajectory-comparison service.
+- Green baseline trajectory overlay.
+- Baseline/current/delta comparison table.
+- Automatic and manual Milestone 2 example missions.
+- Rendezvous-time metrics in `TrajectorySolution`.
+
+### Fixed
+
+- Maneuvers no longer remain invisible after automatic targeting.
+- Manual controls no longer appear functional while being silently ignored by automatic mode.
+- Remove-selected and propagate-manual actions now have explicit, tested behavior.
+- Copied automatic burns can be replayed manually to reproduce the solved trajectory.
+
+### Retained boundaries
+
+- Maneuvers remain ideal impulses.
+- Lambert targeting remains zero-revolution.
+- Continuous electric thrust, multi-revolution optimization, TudatPy validation, and Basilisk 6-DOF are later milestones.
+
+## 0.3.1 — Milestone 1.1 interception correction
+
+- Replaced the non-intercepting demonstration burn with a genuine automatically targeted rendezvous.
+- Added zero-revolution Lambert targeting followed by J2/drag differential correction.
+- Added rocket-equation propellant accounting and burn-duration estimates.
+- Added Linux EGL/OpenGL CI dependencies and NumPy/VTK compatibility handling.
+
+## 0.3.0 — Milestone 1
+
+- Added backend-neutral mission and trajectory contracts.
+- Added native propagation, synchronized histories, flight-path rendering, headless CLI, safe Qt shutdown, tests, and GitHub-ready packaging.

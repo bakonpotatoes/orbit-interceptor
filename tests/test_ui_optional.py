@@ -190,3 +190,96 @@ def test_threaded_gui_run_reaches_flight_path_renderer(app):
     finally:
         window.close()
         app.processEvents()
+
+
+@pytest.mark.ui
+def test_maneuver_tab_displays_auto_solution_and_copies_editable_burns(app):
+    window = MainWindow(plotter_factory=FakePlotter, auto_run=False)
+    mission = default_mission()
+    mission.simulation.samples = 80
+    result = SimulationService().simulate(mission)
+    try:
+        assert isinstance(window.tabs.widget(1), QScrollArea)
+        window._set_mission(mission)
+        window._simulation_complete(result)
+
+        assert window.auto_solution_table.rowCount() == 2
+        assert window.copy_auto_button.isEnabled()
+        assert window.auto_solution_table.item(0, 8).text().startswith("Lambert departure")
+
+        window.copy_automatic_solution_to_manual()
+        assert not window.auto_intercept_checkbox.isChecked()
+        assert window.burn_table.isEnabled()
+        assert window.burn_table.rowCount() == 2
+
+        x_box = window.burn_table.cellWidget(0, 3)
+        original_x = x_box.value()
+        x_box.setValue(original_x + 0.5)
+        assert float(window.burn_table.item(0, 6).text().replace(",", "")) > 0.0
+
+        window.burn_table.selectRow(1)
+        window._remove_selected_burn()
+        assert window.burn_table.rowCount() == 1
+
+        window.burn_table.selectRow(0)
+        window._duplicate_selected_burn()
+        assert window.burn_table.rowCount() == 2
+        assert window.burn_table.cellWidget(1, 7).text().endswith("copy")
+    finally:
+        window.close()
+        app.processEvents()
+
+
+@pytest.mark.ui
+def test_manual_plan_runs_and_comparison_baseline_is_rendered(app):
+    import time
+
+    window = MainWindow(plotter_factory=FakePlotter, auto_run=False)
+    mission = default_mission()
+    mission.simulation.samples = 75
+    automatic = SimulationService().simulate(mission)
+    try:
+        window._set_mission(mission)
+        window._simulation_complete(automatic)
+        window.set_current_as_baseline()
+        assert "Comparison flight path" in window.plotter.lines
+
+        window.copy_automatic_solution_to_manual()
+        window.run_manual_plan()
+        deadline = time.monotonic() + 10.0
+        while window.active_task is not None and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.005)
+        app.processEvents()
+
+        assert window.active_task is None
+        assert window.solution is not None
+        assert window.solution.metadata["intercept_planned"] is False
+        assert "Comparison flight path" in window.plotter.lines
+        assert window.comparison_table.item(0, 1) is not None
+        assert window.comparison_table.item(1, 1) is not None
+        assert window.comparison_table.item(2, 1) is not None
+    finally:
+        window.close()
+        app.processEvents()
+
+
+@pytest.mark.ui
+def test_disabled_manual_row_is_preserved_in_mission_but_not_propagated(app):
+    window = MainWindow(plotter_factory=FakePlotter, auto_run=False)
+    mission = default_mission()
+    mission.simulation.samples = 70
+    automatic = SimulationService().simulate(mission)
+    try:
+        window._set_mission(mission)
+        window._simulation_complete(automatic)
+        window.copy_automatic_solution_to_manual()
+        window.burn_table.cellWidget(0, 0).setChecked(False)
+
+        manual_mission = window._mission_from_ui()
+        assert manual_mission.simulation.burns[0].enabled is False
+        result = SimulationService().simulate(manual_mission)
+        assert result.maneuver_times_s.size == 1
+    finally:
+        window.close()
+        app.processEvents()

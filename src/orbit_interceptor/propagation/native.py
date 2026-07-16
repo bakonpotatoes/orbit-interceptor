@@ -197,7 +197,7 @@ def propagate_spacecraft(
     burns: Iterable[Burn] = (),
     cancellation: CancellationToken | None = None,
     progress: Callable[[float], None] | None = None,
-) -> tuple[np.ndarray, np.ndarray, list[dict[str, float | str | None]]]:
+) -> tuple[np.ndarray, np.ndarray, list[dict[str, object]]]:
     """Propagate one spacecraft and apply ideal impulsive burns at exact epochs."""
     cancellation = cancellation or CancellationToken()
     progress = progress or (lambda _fraction: None)
@@ -205,16 +205,16 @@ def propagate_spacecraft(
     if times.ndim != 1 or times.size < 2 or not np.all(np.diff(times) > 0):
         raise ValueError("times_s must be a strictly increasing one-dimensional array.")
     if not np.isclose(times[0], 0.0):
-        raise ValueError("Milestone 1 propagation expects time to begin at zero.")
+        raise ValueError("Native propagation expects time to begin at zero.")
 
-    ordered_burns = sorted(list(burns), key=lambda item: item.epoch_s)
+    ordered_burns = sorted([burn for burn in burns if burn.enabled], key=lambda item: item.epoch_s)
     for burn in ordered_burns:
         burn.validate(float(times[-1]))
 
     state = np.concatenate((np.asarray(initial_state_eci, dtype=float)[:6], [spacecraft.initial_mass_kg]))
     history = np.empty((times.size, 7), dtype=float)
     applied_delta_v: list[np.ndarray] = []
-    burn_performance: list[dict[str, float | str | None]] = []
+    burn_performance: list[dict[str, object]] = []
     burn_index = 0
 
     while burn_index < len(ordered_burns) and np.isclose(ordered_burns[burn_index].epoch_s, 0.0):
@@ -225,6 +225,9 @@ def propagate_spacecraft(
             {
                 "label": burn.label,
                 "epoch_s": float(burn.epoch_s),
+                "frame": burn.frame,
+                "input_vector_m_s": burn.vector_m_s.tolist(),
+                "applied_delta_v_eci_m_s": delta_v.tolist(),
                 "delta_v_m_s": float(np.linalg.norm(delta_v)),
                 "propellant_used_kg": propellant_used,
                 "estimated_full_thrust_duration_s": duration,
@@ -268,6 +271,9 @@ def propagate_spacecraft(
                 {
                     "label": burn.label,
                     "epoch_s": float(burn.epoch_s),
+                    "frame": burn.frame,
+                    "input_vector_m_s": burn.vector_m_s.tolist(),
+                    "applied_delta_v_eci_m_s": delta_v.tolist(),
                     "delta_v_m_s": float(np.linalg.norm(delta_v)),
                     "propellant_used_kg": propellant_used,
                     "estimated_full_thrust_duration_s": duration,
@@ -294,8 +300,17 @@ def _terminal_state(
     force_model: ForceModel,
     cancellation: CancellationToken,
 ) -> np.ndarray:
+    """Propagate one six- or seven-component state for targeting calculations."""
     cancellation.raise_if_cancelled()
-    state = np.concatenate((np.asarray(initial_state_eci, dtype=float)[:6], [spacecraft.initial_mass_kg]))
+    initial = np.asarray(initial_state_eci, dtype=float)
+    if initial.shape == (6,):
+        state = np.concatenate((initial, [spacecraft.initial_mass_kg]))
+    elif initial.shape == (7,):
+        state = initial.copy()
+    else:
+        raise ValueError("Targeting states must have six or seven components.")
+    if duration_s <= 0.0:
+        return state
     solution = solve_ivp(
         _right_hand_side(spacecraft, force_model),
         (0.0, duration_s),
@@ -310,112 +325,183 @@ def _terminal_state(
     return solution.y[:, -1]
 
 
+def _resolve_intercept_directions(mission: MissionDefinition, departure_state: np.ndarray) -> list[bool]:
+    requested = mission.simulation.intercept_direction
+    if requested == "PROGRADE":
+        return [True]
+    if requested == "RETROGRADE":
+        return [False]
+    angular_momentum_z = float(np.cross(departure_state[:3], departure_state[3:6])[2])
+    return [angular_momentum_z >= 0.0]
+
+
+def _resolve_intercept_branches(mission: MissionDefinition) -> list[bool]:
+    requested = mission.simulation.intercept_branch
+    if requested == "SHORT":
+        return [False]
+    if requested == "LONG":
+        return [True]
+    return [False, True]
+
+
 def _plan_zero_revolution_intercept(
     mission: MissionDefinition,
     chaser_initial: np.ndarray,
     target_final: np.ndarray,
     cancellation: CancellationToken,
 ) -> tuple[list[Burn], dict[str, float | bool | str]]:
-    """Target the chaser to the moving target at the final simulation epoch."""
-    duration_s = mission.simulation.duration_s
+    """Target a moving spacecraft with an optional predeparture coast."""
+    arrival_time_s = mission.simulation.duration_s
+    departure_time_s = mission.simulation.intercept_departure_s
+    transfer_time_s = arrival_time_s - departure_time_s
     chaser = mission.scenario.chaser
     model = mission.scenario.force_model
-    prograde = float(np.cross(chaser_initial[:3], chaser_initial[3:6])[2]) >= 0.0
+    departure_state = _terminal_state(
+        chaser_initial,
+        chaser,
+        departure_time_s,
+        model,
+        cancellation,
+    )
+    directions = _resolve_intercept_directions(mission, departure_state)
+    branches = _resolve_intercept_branches(mission)
     candidates: list[tuple[float, list[Burn], dict[str, float | bool | str]]] = []
     errors: list[str] = []
 
-    for long_way in (False, True):
-        cancellation.raise_if_cancelled()
-        try:
-            lambert_departure, _ = solve_lambert(
-                chaser_initial[:3],
-                target_final[:3],
-                duration_s,
-                prograde=prograde,
-                long_way=long_way,
-            )
-        except LambertError as exc:
-            errors.append(str(exc))
-            continue
+    for prograde in directions:
+        for long_way in branches:
+            cancellation.raise_if_cancelled()
+            direction_name = "prograde" if prograde else "retrograde"
+            branch_name = "long-way" if long_way else "short-way"
+            try:
+                lambert_departure, _ = solve_lambert(
+                    departure_state[:3],
+                    target_final[:3],
+                    transfer_time_s,
+                    prograde=prograde,
+                    long_way=long_way,
+                )
+            except LambertError as exc:
+                errors.append(f"{direction_name} {branch_name}: {exc}")
+                continue
 
-        def position_residual(candidate_velocity: np.ndarray) -> np.ndarray:
+            def state_after_candidate_burn(candidate_velocity: np.ndarray) -> np.ndarray:
+                candidate_state = departure_state.copy()
+                candidate_state[3:6] = candidate_velocity
+                candidate_delta_v = float(np.linalg.norm(candidate_velocity - departure_state[3:6]))
+                candidate_state[6] = max(
+                    chaser.dry_mass_kg,
+                    float(departure_state[6])
+                    * math.exp(-candidate_delta_v / (chaser.engine.specific_impulse_s * G0)),
+                )
+                return candidate_state
+
+            def position_residual(candidate_velocity: np.ndarray) -> np.ndarray:
+                candidate_state = state_after_candidate_burn(candidate_velocity)
+                terminal = _terminal_state(
+                    candidate_state,
+                    chaser,
+                    transfer_time_s,
+                    model,
+                    cancellation,
+                )
+                return (terminal[:3] - target_final[:3]) / 1000.0
+
+            correction = least_squares(
+                position_residual,
+                lambert_departure,
+                x_scale=100.0,
+                max_nfev=40,
+                xtol=1e-11,
+                ftol=1e-11,
+                gtol=1e-11,
+            )
+            corrected_departure = np.asarray(correction.x, dtype=float)
+            corrected_state = state_after_candidate_burn(corrected_departure)
             terminal = _terminal_state(
-                np.concatenate((chaser_initial[:3], candidate_velocity)),
+                corrected_state,
                 chaser,
-                duration_s,
+                transfer_time_s,
                 model,
                 cancellation,
             )
-            return (terminal[:3] - target_final[:3]) / 1000.0
-
-        correction = least_squares(
-            position_residual,
-            lambert_departure,
-            x_scale=100.0,
-            max_nfev=35,
-            xtol=1e-11,
-            ftol=1e-11,
-            gtol=1e-11,
-        )
-        corrected_departure = np.asarray(correction.x, dtype=float)
-        terminal = _terminal_state(
-            np.concatenate((chaser_initial[:3], corrected_departure)),
-            chaser,
-            duration_s,
-            model,
-            cancellation,
-        )
-        departure_delta_v = corrected_departure - chaser_initial[3:6]
-        arrival_delta_v = target_final[3:6] - terminal[3:6] if mission.simulation.match_target_velocity else np.zeros(3)
-        burns = [Burn(0.0, departure_delta_v, "ECI", "Automatically targeted departure")]
-        if mission.simulation.match_target_velocity:
-            burns.append(Burn(duration_s, arrival_delta_v, "ECI", "Rendezvous velocity match"))
-
-        sample_times = np.linspace(0.0, duration_s, min(240, max(80, mission.simulation.samples // 3)))
-        try:
-            trial_history, _, _ = propagate_spacecraft(
-                chaser_initial,
-                chaser,
-                sample_times,
-                model,
-                burns=[burns[0]],
-                cancellation=cancellation,
+            departure_delta_v = corrected_departure - departure_state[3:6]
+            arrival_delta_v = (
+                target_final[3:6] - terminal[3:6]
+                if mission.simulation.match_target_velocity
+                else np.zeros(3)
             )
-        except PropagationError as exc:
-            errors.append(f"A {'long' if long_way else 'short'}-way solution was infeasible: {exc}")
-            continue
-        minimum_altitude_m = float(np.min(np.linalg.norm(trial_history[:, :3], axis=1) - R_EARTH))
-        if minimum_altitude_m < mission.simulation.minimum_altitude_m:
-            errors.append(
-                f"A {'long' if long_way else 'short'}-way solution fell below the configured minimum altitude."
-            )
-            continue
+            burns = [
+                Burn(
+                    departure_time_s,
+                    departure_delta_v,
+                    "ECI",
+                    f"Lambert departure ({direction_name}, {branch_name})",
+                )
+            ]
+            if mission.simulation.match_target_velocity:
+                burns.append(Burn(arrival_time_s, arrival_delta_v, "ECI", "Rendezvous velocity match"))
 
-        position_error_m = float(np.linalg.norm(terminal[:3] - target_final[:3]))
-        pre_match_speed_m_s = float(np.linalg.norm(terminal[3:6] - target_final[3:6]))
-        total_delta_v = float(np.linalg.norm(departure_delta_v) + np.linalg.norm(arrival_delta_v))
-        candidates.append(
-            (
-                total_delta_v,
-                burns,
-                {
-                    "intercept_planned": True,
-                    "intercept_solver": "Lambert seed + J2/drag differential correction",
-                    "intercept_branch": "long-way" if long_way else "short-way",
-                    "intercept_position_error_before_arrival_burn_m": position_error_m,
-                    "intercept_relative_speed_before_arrival_burn_m_s": pre_match_speed_m_s,
-                    "intercept_minimum_altitude_m": minimum_altitude_m,
-                    "intercept_total_delta_v_m_s": total_delta_v,
-                    "intercept_match_target_velocity": mission.simulation.match_target_velocity,
-                },
+            sample_times = np.unique(
+                np.concatenate(
+                    (
+                        np.linspace(0.0, arrival_time_s, min(300, max(100, mission.simulation.samples // 2))),
+                        np.asarray([departure_time_s, arrival_time_s]),
+                    )
+                )
             )
-        )
+            try:
+                trial_history, _, _ = propagate_spacecraft(
+                    chaser_initial,
+                    chaser,
+                    sample_times,
+                    model,
+                    burns=[burns[0]],
+                    cancellation=cancellation,
+                )
+            except PropagationError as exc:
+                errors.append(f"{direction_name} {branch_name} was infeasible: {exc}")
+                continue
+            transfer_mask = sample_times >= departure_time_s - 1e-9
+            minimum_altitude_m = float(
+                np.min(np.linalg.norm(trial_history[transfer_mask, :3], axis=1) - R_EARTH)
+            )
+            if minimum_altitude_m < mission.simulation.minimum_altitude_m:
+                errors.append(
+                    f"{direction_name} {branch_name} fell below the configured minimum altitude."
+                )
+                continue
+
+            position_error_m = float(np.linalg.norm(terminal[:3] - target_final[:3]))
+            pre_match_speed_m_s = float(np.linalg.norm(terminal[3:6] - target_final[3:6]))
+            total_delta_v = float(np.linalg.norm(departure_delta_v) + np.linalg.norm(arrival_delta_v))
+            candidates.append(
+                (
+                    total_delta_v,
+                    burns,
+                    {
+                        "intercept_planned": True,
+                        "intercept_solver": "Lambert seed + J2/drag differential correction",
+                        "intercept_branch": branch_name,
+                        "intercept_direction": direction_name,
+                        "intercept_departure_time_s": departure_time_s,
+                        "rendezvous_time_s": arrival_time_s,
+                        "intercept_transfer_time_s": transfer_time_s,
+                        "intercept_position_error_before_arrival_burn_m": position_error_m,
+                        "intercept_relative_speed_before_arrival_burn_m_s": pre_match_speed_m_s,
+                        "intercept_minimum_altitude_m": minimum_altitude_m,
+                        "intercept_total_delta_v_m_s": total_delta_v,
+                        "intercept_match_target_velocity": mission.simulation.match_target_velocity,
+                    },
+                )
+            )
 
     if not candidates:
         detail = " ".join(errors) if errors else "No candidate branch converged."
         raise PropagationError(
             "Automatic intercept targeting could not find a safe zero-revolution solution. "
-            "Try changing the flight time, initial phasing, or minimum altitude. " + detail
+            "Try changing the departure time, flight time, branch, direction, initial phasing, or minimum altitude. "
+            + detail
         )
     _, burns, metadata = min(candidates, key=lambda item: item[0])
     return burns, metadata
@@ -451,7 +537,10 @@ class NativePropagator(PropagationBackend):
         )
         cancellation.raise_if_cancelled()
 
-        intercept_metadata: dict[str, float | bool | str] = {"intercept_planned": False}
+        intercept_metadata: dict[str, float | bool | str] = {
+            "intercept_planned": False,
+            "rendezvous_time_s": mission.simulation.duration_s,
+        }
         burns = list(mission.simulation.burns)
         if mission.simulation.auto_intercept:
             progress(0.36, "Targeting zero-revolution rendezvous")
@@ -462,13 +551,14 @@ class NativePropagator(PropagationBackend):
                 cancellation,
             )
 
+        active_burns = [burn for burn in burns if burn.enabled]
         progress(0.55, "Propagating chaser flight path")
         chaser_history, applied_delta_v, burn_performance = propagate_spacecraft(
             chaser_initial,
             mission.scenario.chaser,
             times,
             mission.scenario.force_model,
-            burns=burns,
+            burns=active_burns,
             cancellation=cancellation,
             progress=lambda fraction: progress(0.55 + 0.4 * fraction, "Propagating chaser flight path"),
         )
@@ -482,7 +572,7 @@ class NativePropagator(PropagationBackend):
             chaser_mass_kg=chaser_history[:, 6],
             target_position_eci_m=target_history[:, :3],
             target_velocity_eci_m_s=target_history[:, 3:6],
-            maneuver_times_s=np.asarray([burn.epoch_s for burn in burns], dtype=float),
+            maneuver_times_s=np.asarray([burn.epoch_s for burn in active_burns], dtype=float),
             maneuver_delta_v_eci_m_s=applied_delta_v,
             status="complete",
             metadata={
@@ -494,7 +584,8 @@ class NativePropagator(PropagationBackend):
                     "j2": mission.scenario.force_model.j2,
                     "atmospheric_drag": mission.scenario.force_model.atmospheric_drag,
                 },
-                "burn_labels": [burn.label for burn in burns],
+                "burn_labels": [burn.label for burn in active_burns],
+                "maneuvers": [burn.to_dict() for burn in active_burns],
                 "burn_performance": burn_performance,
                 "propellant_used_kg": float(mission.scenario.chaser.initial_mass_kg - chaser_history[-1, 6]),
                 "propellant_remaining_kg": float(chaser_history[-1, 6] - mission.scenario.chaser.dry_mass_kg),

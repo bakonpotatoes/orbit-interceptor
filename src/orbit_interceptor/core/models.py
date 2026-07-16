@@ -1,6 +1,6 @@
 """Serializable mission models shared by the engine, CLI, and GUI.
 
-Milestone 1 deliberately keeps these models independent of Qt, PyVista, TudatPy,
+The core layer deliberately keeps these models independent of Qt, PyVista, TudatPy,
 and Basilisk. Future backends can consume the same :class:`MissionDefinition` and
 return the same :class:`~orbit_interceptor.core.trajectory.TrajectorySolution`.
 """
@@ -149,6 +149,7 @@ class Burn:
     vector_m_s: np.ndarray
     frame: Literal["ECI", "RTN"] = "RTN"
     label: str = "Maneuver"
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         self.vector_m_s = np.asarray(self.vector_m_s, dtype=float)
@@ -167,6 +168,7 @@ class Burn:
             "vector_m_s": self.vector_m_s.tolist(),
             "frame": self.frame,
             "label": self.label,
+            "enabled": bool(self.enabled),
         }
 
     @classmethod
@@ -176,6 +178,7 @@ class Burn:
             vector_m_s=np.asarray(raw["vector_m_s"], dtype=float),
             frame=str(raw.get("frame", "RTN")).upper(),
             label=str(raw.get("label", "Maneuver")),
+            enabled=bool(raw.get("enabled", True)),
         )
 
 
@@ -187,6 +190,9 @@ class SimulationConfig:
     auto_intercept: bool = False
     match_target_velocity: bool = True
     minimum_altitude_m: float = 120_000.0
+    intercept_departure_s: float = 0.0
+    intercept_branch: Literal["AUTO", "SHORT", "LONG"] = "AUTO"
+    intercept_direction: Literal["AUTO", "PROGRADE", "RETROGRADE"] = "AUTO"
 
     def validate(self) -> None:
         if self.duration_s <= 0 or not np.isfinite(self.duration_s):
@@ -195,9 +201,16 @@ class SimulationConfig:
             raise ValueError("At least two output samples are required.")
         if self.minimum_altitude_m < 0 or not np.isfinite(self.minimum_altitude_m):
             raise ValueError("Minimum altitude must be finite and non-negative.")
+        if not np.isfinite(self.intercept_departure_s) or not 0.0 <= self.intercept_departure_s < self.duration_s:
+            raise ValueError("Intercept departure time must be finite and occur before the final rendezvous epoch.")
+        if self.intercept_branch not in {"AUTO", "SHORT", "LONG"}:
+            raise ValueError("Intercept branch must be AUTO, SHORT, or LONG.")
+        if self.intercept_direction not in {"AUTO", "PROGRADE", "RETROGRADE"}:
+            raise ValueError("Intercept direction must be AUTO, PROGRADE, or RETROGRADE.")
         for burn in self.burns:
-            burn.validate(self.duration_s)
-        epochs = [burn.epoch_s for burn in self.burns]
+            if burn.enabled:
+                burn.validate(self.duration_s)
+        epochs = [burn.epoch_s for burn in self.burns if burn.enabled]
         if epochs != sorted(epochs):
             raise ValueError("Burns must be sorted by epoch.")
 
@@ -209,6 +222,9 @@ class SimulationConfig:
             "auto_intercept": bool(self.auto_intercept),
             "match_target_velocity": bool(self.match_target_velocity),
             "minimum_altitude_m": float(self.minimum_altitude_m),
+            "intercept_departure_s": float(self.intercept_departure_s),
+            "intercept_branch": self.intercept_branch,
+            "intercept_direction": self.intercept_direction,
         }
 
     @classmethod
@@ -220,6 +236,9 @@ class SimulationConfig:
             auto_intercept=bool(raw.get("auto_intercept", False)),
             match_target_velocity=bool(raw.get("match_target_velocity", True)),
             minimum_altitude_m=float(raw.get("minimum_altitude_m", 120_000.0)),
+            intercept_departure_s=float(raw.get("intercept_departure_s", 0.0)),
+            intercept_branch=str(raw.get("intercept_branch", "AUTO")).upper(),
+            intercept_direction=str(raw.get("intercept_direction", "AUTO")).upper(),
         )
 
 

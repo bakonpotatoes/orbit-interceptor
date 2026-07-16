@@ -1,0 +1,94 @@
+{
+  "name": "Milestone 2 editable manual replay of the Lambert solution",
+  "notes": "This example replays the automatic solution as editable ideal impulses in ECI.",
+  "scenario": {
+    "target": {
+      "name": "Target",
+      "orbit": {
+        "semi_major_axis_m": 6928136.3,
+        "eccentricity": 0.01,
+        "inclination_deg": 51.6,
+        "raan_deg": 20.0,
+        "argument_of_periapsis_deg": 30.0,
+        "true_anomaly_deg": 3.0
+      },
+      "dry_mass_kg": 850.0,
+      "propellant_mass_kg": 20.0,
+      "area_m2": 4.0,
+      "drag_coefficient": 2.2,
+      "engine": {
+        "name": "Target RCS",
+        "thrust_n": 0.0,
+        "specific_impulse_s": 220.0,
+        "minimum_throttle": 0.0,
+        "maximum_throttle": 1.0
+      }
+    },
+    "chaser": {
+      "name": "Chaser",
+      "orbit": {
+        "semi_major_axis_m": 6778136.3,
+        "eccentricity": 0.015,
+        "inclination_deg": 51.6,
+        "raan_deg": 20.0,
+        "argument_of_periapsis_deg": 30.0,
+        "true_anomaly_deg": 0.0
+      },
+      "dry_mass_kg": 420.0,
+      "propellant_mass_kg": 80.0,
+      "area_m2": 2.5,
+      "drag_coefficient": 2.2,
+      "engine": {
+        "name": "Impulsive rendezvous demonstrator",
+        "thrust_n": 20000.0,
+        "specific_impulse_s": 320.0,
+        "minimum_throttle": 0.0,
+        "maximum_throttle": 1.0
+      }
+    },
+    "epoch_iso": "2026-01-01T00:00:00Z",
+    "force_model": {
+      "central_gravity": true,
+      "j2": true,
+      "atmospheric_drag": false,
+      "rotating_atmosphere": true,
+      "rho0_kg_m3": 3.614e-13,
+      "reference_altitude_m": 700000.0,
+      "scale_height_m": 88667.0
+    }
+  },
+  "simulation": {
+    "duration_s": 2700.0,
+    "samples": 450,
+    "burns": [
+      {
+        "epoch_s": 0.0,
+        "vector_m_s": [
+          -3.363691585369452,
+          21.9300011672467,
+          33.51028882560331
+        ],
+        "frame": "ECI",
+        "label": "Lambert departure (prograde, short-way)",
+        "enabled": true
+      },
+      {
+        "epoch_s": 2700.0,
+        "vector_m_s": [
+          21.798573309037238,
+          -28.793799442280942,
+          -38.58505230546416
+        ],
+        "frame": "ECI",
+        "label": "Rendezvous velocity match",
+        "enabled": true
+      }
+    ],
+    "auto_intercept": false,
+    "match_target_velocity": true,
+    "minimum_altitude_m": 120000.0,
+    "intercept_departure_s": 0.0,
+    "intercept_branch": "AUTO",
+    "intercept_direction": "AUTO"
+  }
+}

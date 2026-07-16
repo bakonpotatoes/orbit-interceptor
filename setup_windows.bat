@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 
-echo Orbit Interceptor Milestone 1 setup
+echo Orbit Interceptor Milestone 2 setup
 echo ------------------------------------
 
 py -3.12 -c "import sys" >nul 2>&1

@@ -1,4 +1,4 @@
-"""Robust zero-revolution Lambert targeting for Milestone 1 rendezvous demos."""
+"""Robust zero-revolution Lambert targeting for rendezvous design."""
 from __future__ import annotations
 
 import math

@@ -1,4 +1,4 @@
-# Milestone 1.1 Windows Testing Checklist
+# Milestone 2 Windows Testing Checklist
 
 Record the program version, Python version, Windows version, GPU, and terminal output for failed items.
 
@@ -6,43 +6,60 @@ Record the program version, Python version, Windows version, GPU, and terminal o
 
 - [ ] `setup_windows.bat` detects Python 3.12 or 3.11.
 - [ ] `.venv` is created locally.
-- [ ] Installation does not print the VTK/NumPy `result.shape = shape` deprecation warning.
-- [ ] Core tests and optional GUI-contract tests pass.
-- [ ] `run_app.bat` launches the application.
+- [ ] Core tests pass.
+- [ ] Optional injected-renderer GUI tests pass.
+- [ ] `run_app.bat` launches the application maximized.
 
-## Default targeted rendezvous
+## Automatic Lambert workflow
 
-- [ ] The application starts maximized.
-- [ ] **Automatically target an intercept** is checked.
-- [ ] The manual burn table is disabled while automatic targeting is enabled.
-- [ ] The thick magenta flight path visibly departs from the thin cyan reference orbit.
-- [ ] The magenta path reaches the thick amber target path at the final epoch.
-- [ ] A translucent green rendezvous marker appears at the endpoint.
-- [ ] Results report final separation in meters, near zero.
-- [ ] Results report final relative speed near zero.
-- [ ] Results report two generated maneuvers, propellant use, and estimated burn durations.
+- [ ] The Maneuvers tab opens with **Automatic Lambert rendezvous** selected.
+- [ ] Departure coast, branch, and direction controls are editable.
+- [ ] Press **Solve automatic rendezvous**.
+- [ ] The read-only automatic table contains the departure burn.
+- [ ] With velocity matching enabled, the table contains the arrival burn.
+- [ ] The magenta path reaches the target.
+- [ ] Results report branch, direction, departure time, transfer time, Δv, and propellant.
+- [ ] Selecting `SHORT` forces a short-way result or reports a clear infeasibility.
+- [ ] Selecting `LONG` forces a long-way result or reports a clear infeasibility.
+- [ ] A nonzero departure coast moves the first maneuver marker away from the initial point.
 
-## Parameter behavior
+## Manual maneuver editor
 
-- [ ] Increase chaser dry mass and rerun; propellant use changes.
-- [ ] Increase Isp and rerun; propellant use decreases.
-- [ ] Halve thrust and rerun; estimated burn durations approximately double.
-- [ ] The ideal impulsive arc remains unchanged when only thrust changes. This is expected in Milestone 1.
-- [ ] Reduce propellant below the required amount; the application reports an infeasible maneuver rather than silently continuing.
+- [ ] Press **Copy solution to manual editor**.
+- [ ] The mode switches to **Manual maneuver plan**.
+- [ ] Both generated burns appear as editable rows.
+- [ ] The Enabled checkbox works.
+- [ ] Time spin boxes work with keyboard input and both arrows.
+- [ ] Frame dropdown switches between ECI and RTN.
+- [ ] X/R, Y/T, and Z/N components are editable.
+- [ ] The Δv magnitude updates after a component changes.
+- [ ] Labels are editable.
+- [ ] **Add maneuver** inserts a row.
+- [ ] **Duplicate selected** creates a copied row.
+- [ ] **Remove selected** removes selected rows.
+- [ ] **Propagate manual maneuver plan** uses the edited rows rather than automatic targeting.
+- [ ] Disabling a row prevents that maneuver from being applied.
+- [ ] A maneuver outside the simulation duration is rejected clearly.
 
-## Manual mode
+## Trajectory comparison
 
-- [ ] Disable automatic intercept; the burn table becomes editable.
-- [ ] Add an RTN impulse and confirm the magenta path changes.
-- [ ] Add a second impulse and confirm a second maneuver marker appears.
-- [ ] Enter a burn outside the duration and confirm validation rejects it.
+- [ ] Run an automatic solution.
+- [ ] In Compare, press **Set current trajectory as baseline**.
+- [ ] A green baseline arc appears.
+- [ ] Copy and modify the manual plan, then rerun.
+- [ ] The green baseline remains visible while the new path is magenta.
+- [ ] Baseline, Current, and Current-minus-baseline rows populate.
+- [ ] Negative Δv/propellant deltas indicate a lower-cost candidate.
+- [ ] **Clear baseline** removes the green arc and baseline metrics.
+- [ ] **Load baseline result** loads a saved NPZ as the green comparison path.
 
 ## Save/load and animation
 
-- [ ] Save and reload mission JSON.
-- [ ] Save and reload trajectory NPZ.
-- [ ] The reloaded path matches the original.
-- [ ] The slider moves target and chaser through synchronized states.
+- [ ] Save and reload an automatic mission JSON.
+- [ ] Save and reload a manual mission JSON.
+- [ ] Save and reload a trajectory NPZ.
+- [ ] Loaded automatic results repopulate the generated-maneuver table.
+- [ ] The animation slider moves both spacecraft through synchronized states.
 
 ## Thread shutdown
 
@@ -50,10 +67,8 @@ Record the program version, Python version, Windows version, GPU, and terminal o
 - [ ] Start another run and close the window.
 - [ ] No `QThread: Destroyed while thread ... is still running` warning appears.
 
-## Headless demo
+## Headless examples
 
-Run `run_headless_demo.bat`.
-
-- [ ] The CLI creates `results\milestone1_demo_result.npz`.
-- [ ] Final separation is printed near zero.
-- [ ] The GUI loads the result successfully.
+- [ ] `run_headless_demo.bat` creates `results\milestone2_lambert_demo_result.npz`.
+- [ ] `examples\milestone2_manual_plan.json` runs successfully from the CLI.
+- [ ] The automatic and unedited manual replay produce matching paths within numerical tolerance.

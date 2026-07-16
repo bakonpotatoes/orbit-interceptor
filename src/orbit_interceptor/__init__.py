@@ -1,8 +1,14 @@
-"""Orbit Interceptor Milestone 1."""
+"""Orbit Interceptor Milestone 2."""
 
 from orbit_interceptor.core import MissionDefinition, TrajectorySolution
-from orbit_interceptor.services import SimulationService
+from orbit_interceptor.services import SimulationService, compare_trajectories
 
-__version__ = "0.3.1"
+__version__ = "0.4.0"
 
-__all__ = ["MissionDefinition", "SimulationService", "TrajectorySolution", "__version__"]
+__all__ = [
+    "MissionDefinition",
+    "SimulationService",
+    "TrajectorySolution",
+    "compare_trajectories",
+    "__version__",
+]

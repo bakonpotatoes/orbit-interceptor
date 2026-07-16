@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "orbit-interceptor"
-version = "0.3.1"
-description = "Milestone 1.1: headless orbital propagation, targeted rendezvous, and PySide6/PyVista flight-path visualization"
+version = "0.4.0"
+description = "Milestone 2: editable maneuver plans, configurable Lambert rendezvous, and trajectory comparison"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = {text = "MIT"}

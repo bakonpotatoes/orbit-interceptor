@@ -1,4 +1,4 @@
-"""Default rendezvous mission used by the GUI, CLI, and smoke tests."""
+"""Default Milestone 2 rendezvous mission used by the GUI, CLI, and tests."""
 from __future__ import annotations
 
 from orbit_interceptor.constants import R_EARTH
@@ -41,10 +41,11 @@ def default_mission() -> MissionDefinition:
         engine=EngineSpec(name="Impulsive rendezvous demonstrator", thrust_n=20_000.0, specific_impulse_s=320.0),
     )
     return MissionDefinition(
-        name="Milestone 1 automatically targeted rendezvous demonstration",
+        name="Milestone 2 Lambert rendezvous and maneuver-editing demonstration",
         notes=(
-            "The target and chaser retain non-circular orbital elements. The native engine computes a zero-revolution "
-            "Lambert seed, corrects it under the selected J2/drag force model, and applies an arrival velocity-match impulse."
+            "The target and chaser retain non-circular orbital elements. The native engine supports a predeparture coast, "
+            "selectable Lambert branch and direction, perturbation-aware differential correction, editable manual impulses, "
+            "and baseline-versus-candidate trajectory comparison."
         ),
         scenario=Scenario(target=target, chaser=chaser, force_model=ForceModel(j2=True, atmospheric_drag=False)),
         simulation=SimulationConfig(
@@ -54,5 +55,8 @@ def default_mission() -> MissionDefinition:
             auto_intercept=True,
             match_target_velocity=True,
             minimum_altitude_m=120_000.0,
+            intercept_departure_s=0.0,
+            intercept_branch="AUTO",
+            intercept_direction="AUTO",
         ),
     )

@@ -1,15 +1,18 @@
-"""PySide6/PyVista interface for the verified Milestone 1 trajectory pipeline."""
+"""PySide6/PyVista interface for Milestone 2 rendezvous design and comparison."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pyvista as pv
-from PySide6.QtCore import Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -17,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QProgressBar,
@@ -49,7 +53,7 @@ from orbit_interceptor.core import (
 )
 from orbit_interceptor.physics import FRAME_GLOSSARY, eci_relative_to_rtn
 from orbit_interceptor.propagation import sample_reference_path
-from orbit_interceptor.services import SimulationService
+from orbit_interceptor.services import SimulationService, compare_trajectories
 
 from .tasks import SimulationWorker
 
@@ -221,13 +225,16 @@ class MainWindow(QMainWindow):
 
     def __init__(self, *, plotter_factory=None, auto_run: bool = True) -> None:
         super().__init__()
-        self.setWindowTitle("Orbit Interceptor — Milestone 1")
+        self.setWindowTitle("Orbit Interceptor — Milestone 2")
         self.resize(1600, 980)
         self.service = SimulationService()
         self.mission = default_mission()
         self.solution: TrajectorySolution | None = None
+        self.baseline_solution: TrajectorySolution | None = None
+        self.baseline_label = "Baseline"
         self.active_task: ActiveTask | None = None
         self._close_when_idle = False
+        self._syncing_maneuver_mode = False
         self.target_actor = None
         self.chaser_actor = None
         if plotter_factory is None:
@@ -254,6 +261,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._maneuver_tab(), "Maneuvers")
         self.tabs.addTab(self._learning_tab(), "Learn coordinates")
         self.tabs.addTab(self._results_tab(), "Results")
+        self.tabs.addTab(self._comparison_tab(), "Compare")
         wrapper = QWidget()
         layout = QVBoxLayout(wrapper)
         layout.addWidget(self.tabs)
@@ -321,33 +329,98 @@ class MainWindow(QMainWindow):
         return scroll
 
     def _maneuver_tab(self) -> QWidget:
-        self.burn_table = QTableWidget(0, 6)
-        self.burn_table.setHorizontalHeaderLabels(["Time (s)", "Frame", "X / R", "Y / T", "Z / N", "Label"])
-        self.burn_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        add_button = QPushButton("Add maneuver")
-        add_button.clicked.connect(lambda: self._add_burn_row())
-        remove_button = QPushButton("Remove selected maneuver")
-        remove_button.clicked.connect(self._remove_selected_burn)
-        run_button = QPushButton("Run maneuvered flight path")
-        run_button.clicked.connect(self.run_simulation)
-        explanation = QLabel(
-            "The cyan line is the chaser's unforced osculating reference orbit. The thicker magenta line is the actual "
-            "propagated flight path. When automatic intercept is enabled, the engine replaces the table with a targeted "
-            "departure impulse and optional arrival velocity-match impulse. RTN means radial, along-track, and normal. "
-            "Milestone 1 uses ideal impulses: mass and specific impulse determine propellant use, while thrust determines "
-            "the reported full-thrust burn-duration estimate rather than changing the idealized arc."
-        )
-        explanation.setWordWrap(True)
         tab = QWidget()
         layout = QVBoxLayout(tab)
+
+        mode_group = QGroupBox("Maneuver mode")
+        mode_form = QFormLayout(mode_group)
+        self.maneuver_mode_combo = QComboBox()
+        self.maneuver_mode_combo.addItem("Automatic Lambert rendezvous", True)
+        self.maneuver_mode_combo.addItem("Manual maneuver plan", False)
+        self.maneuver_mode_combo.currentIndexChanged.connect(self._maneuver_mode_changed)
+        mode_form.addRow("Active mode", self.maneuver_mode_combo)
+        layout.addWidget(mode_group)
+
+        self.automatic_group = QGroupBox("Automatic Lambert solution")
+        automatic_layout = QVBoxLayout(self.automatic_group)
+        automatic_form = QFormLayout()
+        self.intercept_departure_hours = OrbitForm.make_spin(0.0, 24_000.0, 0.0, 4)
+        self.intercept_branch_combo = QComboBox()
+        self.intercept_branch_combo.addItem("Automatic: lowest Δv", "AUTO")
+        self.intercept_branch_combo.addItem("Short-way branch", "SHORT")
+        self.intercept_branch_combo.addItem("Long-way branch", "LONG")
+        self.intercept_direction_combo = QComboBox()
+        self.intercept_direction_combo.addItem("Automatic from initial motion", "AUTO")
+        self.intercept_direction_combo.addItem("Prograde", "PROGRADE")
+        self.intercept_direction_combo.addItem("Retrograde", "RETROGRADE")
+        automatic_form.addRow("Departure coast time (hours)", self.intercept_departure_hours)
+        automatic_form.addRow("Lambert branch", self.intercept_branch_combo)
+        automatic_form.addRow("Transfer direction", self.intercept_direction_combo)
+        automatic_layout.addLayout(automatic_form)
+        self.auto_solution_table = QTableWidget(0, 9)
+        self.auto_solution_table.setHorizontalHeaderLabels(
+            ["Time (s)", "Frame", "X", "Y", "Z", "Δv (m/s)", "Propellant (kg)", "Burn time (s)", "Label"]
+        )
+        self.auto_solution_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.auto_solution_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.auto_solution_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.auto_solution_table.horizontalHeader().setStretchLastSection(True)
+        automatic_layout.addWidget(self.auto_solution_table)
+        auto_buttons = QHBoxLayout()
+        solve_button = QPushButton("Solve automatic rendezvous")
+        solve_button.clicked.connect(self.run_automatic_intercept)
+        self.copy_auto_button = QPushButton("Copy solution to manual editor")
+        self.copy_auto_button.setEnabled(False)
+        self.copy_auto_button.clicked.connect(self.copy_automatic_solution_to_manual)
+        auto_buttons.addWidget(solve_button)
+        auto_buttons.addWidget(self.copy_auto_button)
+        automatic_layout.addLayout(auto_buttons)
+        layout.addWidget(self.automatic_group)
+
+        self.manual_group = QGroupBox("Manual impulsive maneuver plan")
+        manual_layout = QVBoxLayout(self.manual_group)
+        self.burn_table = QTableWidget(0, 8)
+        self.burn_table.setHorizontalHeaderLabels(
+            ["Enabled", "Time (s)", "Frame", "X / R", "Y / T", "Z / N", "Δv (m/s)", "Label"]
+        )
+        self.burn_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.burn_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.burn_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.burn_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.burn_table.horizontalHeader().setStretchLastSection(True)
+        manual_layout.addWidget(self.burn_table)
+        manual_buttons = QHBoxLayout()
+        self.add_burn_button = QPushButton("Add maneuver")
+        self.add_burn_button.clicked.connect(self.add_manual_maneuver)
+        self.duplicate_burn_button = QPushButton("Duplicate selected")
+        self.duplicate_burn_button.clicked.connect(self._duplicate_selected_burn)
+        self.remove_burn_button = QPushButton("Remove selected")
+        self.remove_burn_button.clicked.connect(self._remove_selected_burn)
+        self.run_manual_button = QPushButton("Propagate manual maneuver plan")
+        self.run_manual_button.clicked.connect(self.run_manual_plan)
+        for button in (
+            self.add_burn_button,
+            self.duplicate_burn_button,
+            self.remove_burn_button,
+            self.run_manual_button,
+        ):
+            manual_buttons.addWidget(button)
+        manual_layout.addLayout(manual_buttons)
+        layout.addWidget(self.manual_group)
+
+        explanation = QLabel(
+            "Automatic mode calculates a departure burn and optional arrival velocity match, then displays them in the "
+            "read-only solution table. Copying the solution switches to manual mode, where every maneuver can be enabled, "
+            "timed, expressed in ECI or RTN, edited, duplicated, removed, and re-propagated. Milestone 2 still uses ideal "
+            "impulses; finite-duration electric thrust is reserved for the low-thrust milestone."
+        )
+        explanation.setWordWrap(True)
         layout.addWidget(explanation)
-        layout.addWidget(self.burn_table)
-        row = QHBoxLayout()
-        row.addWidget(add_button)
-        row.addWidget(remove_button)
-        row.addWidget(run_button)
-        layout.addLayout(row)
-        return tab
+        layout.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(tab)
+        return scroll
 
     def _learning_tab(self) -> QWidget:
         browser = QTextBrowser()
@@ -385,6 +458,47 @@ class MainWindow(QMainWindow):
         layout.addLayout(row)
         return tab
 
+    def _comparison_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        explanation = QLabel(
+            "Save any completed trajectory as the baseline, then run another automatic or manual plan. The baseline arc "
+            "appears in green while the active trajectory remains magenta. The table reports candidate-minus-baseline "
+            "differences, so negative Δv or propellant values indicate an improvement."
+        )
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+        self.comparison_table = QTableWidget(3, 8)
+        self.comparison_table.setVerticalHeaderLabels(["Baseline", "Current", "Current − baseline"])
+        self.comparison_table.setHorizontalHeaderLabels(
+            [
+                "Duration (h)",
+                "Total Δv (m/s)",
+                "Propellant (kg)",
+                "Rendezvous separation (m)",
+                "Rendezvous speed (m/s)",
+                "Final separation (m)",
+                "Final speed (m/s)",
+                "Label",
+            ]
+        )
+        self.comparison_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.comparison_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.comparison_table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.comparison_table)
+        buttons = QHBoxLayout()
+        set_baseline = QPushButton("Set current trajectory as baseline")
+        set_baseline.clicked.connect(self.set_current_as_baseline)
+        load_baseline = QPushButton("Load baseline result")
+        load_baseline.clicked.connect(self.load_baseline_result)
+        clear_baseline = QPushButton("Clear baseline")
+        clear_baseline.clicked.connect(self.clear_baseline)
+        buttons.addWidget(set_baseline)
+        buttons.addWidget(load_baseline)
+        buttons.addWidget(clear_baseline)
+        layout.addLayout(buttons)
+        return tab
+
     def _build_visualization(self) -> QWidget:
         wrapper = QWidget()
         layout = QVBoxLayout(wrapper)
@@ -399,7 +513,8 @@ class MainWindow(QMainWindow):
 
         legend = QLabel(
             "Target reference orbit: amber thin  |  Chaser reference orbit: cyan thin  |  "
-            "Target traveled path: amber thick  |  Chaser flight path: magenta thick"
+            "Target traveled path: amber thick  |  Chaser flight path: magenta thick  |  "
+            "Comparison baseline: green"
         )
         legend.setWordWrap(True)
         layout.addWidget(legend)
@@ -411,22 +526,33 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.time_label)
         return wrapper
 
-    def _mission_from_ui(self) -> MissionDefinition:
+    def _manual_burns_from_table(self) -> list[Burn]:
         burns: list[Burn] = []
         for row in range(self.burn_table.rowCount()):
-            cells = [self.burn_table.item(row, column) for column in range(6)]
-            if any(cell is None for cell in cells):
+            enabled = self.burn_table.cellWidget(row, 0)
+            time_box = self.burn_table.cellWidget(row, 1)
+            frame_box = self.burn_table.cellWidget(row, 2)
+            component_boxes = [self.burn_table.cellWidget(row, column) for column in range(3, 6)]
+            label_box = self.burn_table.cellWidget(row, 7)
+            if any(widget is None for widget in [time_box, frame_box, *component_boxes, label_box]):
                 raise ValueError(f"Maneuver row {row + 1} is incomplete.")
-            frame = cells[1].text().strip().upper()
             burns.append(
                 Burn(
-                    epoch_s=float(cells[0].text()),
-                    frame=frame,
-                    vector_m_s=np.array([float(cells[column].text()) for column in range(2, 5)]),
-                    label=cells[5].text().strip() or f"Maneuver {row + 1}",
+                    epoch_s=float(time_box.value()),
+                    frame=str(frame_box.currentData()),
+                    vector_m_s=np.asarray([box.value() for box in component_boxes], dtype=float),
+                    label=label_box.text().strip() or f"Maneuver {row + 1}",
+                    enabled=enabled.isChecked() if enabled is not None else True,
                 )
             )
         burns.sort(key=lambda burn: burn.epoch_s)
+        return burns
+
+    def _mission_from_ui(self) -> MissionDefinition:
+        duration_s = self.duration_hours.value() * 3600.0
+        departure_s = self.intercept_departure_hours.value() * 3600.0
+        if self.auto_intercept_checkbox.isChecked() and departure_s >= duration_s:
+            raise ValueError("Automatic departure time must occur before the final intercept time.")
         mission = MissionDefinition(
             name=self.mission.name,
             notes=self.mission.notes,
@@ -437,16 +563,25 @@ class MainWindow(QMainWindow):
                 force_model=ForceModel(j2=self.j2_checkbox.isChecked(), atmospheric_drag=self.drag_checkbox.isChecked()),
             ),
             simulation=SimulationConfig(
-                duration_s=self.duration_hours.value() * 3600.0,
+                duration_s=duration_s,
                 samples=self.sample_count.value(),
-                burns=burns,
+                burns=self._manual_burns_from_table(),
                 auto_intercept=self.auto_intercept_checkbox.isChecked(),
                 match_target_velocity=self.match_velocity_checkbox.isChecked(),
                 minimum_altitude_m=self.minimum_altitude_km.value() * 1000.0,
+                intercept_departure_s=departure_s,
+                intercept_branch=str(self.intercept_branch_combo.currentData()),
+                intercept_direction=str(self.intercept_direction_combo.currentData()),
             ),
         )
         mission.validate()
         return mission
+
+    @staticmethod
+    def _set_combo_data(combo: QComboBox, value: str) -> None:
+        index = combo.findData(value)
+        if index >= 0:
+            combo.setCurrentIndex(index)
 
     def _set_mission(self, mission: MissionDefinition) -> None:
         self.mission = mission
@@ -460,33 +595,243 @@ class MainWindow(QMainWindow):
         self.match_velocity_checkbox.setChecked(mission.simulation.match_target_velocity)
         self.minimum_altitude_km.setValue(mission.simulation.minimum_altitude_m / 1000.0)
         self.duration_hours.setValue(mission.simulation.duration_s / 3600.0)
+        self.intercept_departure_hours.setValue(mission.simulation.intercept_departure_s / 3600.0)
+        self._set_combo_data(self.intercept_branch_combo, mission.simulation.intercept_branch)
+        self._set_combo_data(self.intercept_direction_combo, mission.simulation.intercept_direction)
         self.sample_count.setValue(mission.simulation.samples)
         self.burn_table.setRowCount(0)
         for burn in mission.simulation.burns:
             self._add_burn_row(burn)
+        self.auto_solution_table.setRowCount(0)
+        self.copy_auto_button.setEnabled(False)
         self._update_intercept_controls(mission.simulation.auto_intercept)
+
+    @Slot(int)
+    def _maneuver_mode_changed(self, _index: int) -> None:
+        if self._syncing_maneuver_mode:
+            return
+        self.auto_intercept_checkbox.setChecked(bool(self.maneuver_mode_combo.currentData()))
 
     @Slot(bool)
     def _update_intercept_controls(self, enabled: bool) -> None:
+        self._syncing_maneuver_mode = True
+        try:
+            desired_index = self.maneuver_mode_combo.findData(enabled)
+            if desired_index >= 0 and desired_index != self.maneuver_mode_combo.currentIndex():
+                self.maneuver_mode_combo.setCurrentIndex(desired_index)
+        finally:
+            self._syncing_maneuver_mode = False
         self.match_velocity_checkbox.setEnabled(enabled)
         self.minimum_altitude_km.setEnabled(enabled)
-        self.burn_table.setEnabled(not enabled)
+        self.intercept_departure_hours.setEnabled(enabled)
+        self.intercept_branch_combo.setEnabled(enabled)
+        self.intercept_direction_combo.setEnabled(enabled)
+        self.manual_group.setEnabled(not enabled)
 
-    def _add_burn_row(self, burn: Burn | None = None) -> None:
-        burn = burn or Burn(1800.0, np.array([0.0, 10.0, 0.0]), "RTN", "New maneuver")
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        row = watched.property("maneuver_row") if hasattr(watched, "property") else None
+        if row is not None and event.type() in {QEvent.MouseButtonPress, QEvent.FocusIn}:
+            row = int(row)
+            if 0 <= row < self.burn_table.rowCount():
+                self.burn_table.setCurrentCell(row, 6)
+                self.burn_table.selectRow(row)
+        return super().eventFilter(watched, event)
+
+    def _make_maneuver_spin(self, low: float, high: float, value: float, decimals: int = 6) -> ReliableDoubleSpinBox:
+        box = ReliableDoubleSpinBox()
+        box.setRange(low, high)
+        box.setDecimals(decimals)
+        box.setSingleStep(1.0 if decimals <= 3 else 0.1)
+        box.setValue(value)
+        box.valueChanged.connect(lambda _value: self._refresh_manual_magnitudes())
+        box.installEventFilter(self)
+        return box
+
+    def _refresh_manual_row_properties(self) -> None:
+        for row in range(self.burn_table.rowCount()):
+            for column in (0, 1, 2, 3, 4, 5, 7):
+                widget = self.burn_table.cellWidget(row, column)
+                if widget is not None:
+                    widget.setProperty("maneuver_row", row)
+
+    @Slot()
+    def _refresh_manual_magnitudes(self) -> None:
+        for row in range(self.burn_table.rowCount()):
+            components = [self.burn_table.cellWidget(row, column) for column in range(3, 6)]
+            if any(component is None for component in components):
+                continue
+            magnitude = float(np.linalg.norm([component.value() for component in components]))
+            item = self.burn_table.item(row, 6)
+            if item is None:
+                item = QTableWidgetItem()
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                self.burn_table.setItem(row, 6, item)
+            item.setText(f"{magnitude:,.6f}")
+
+    def _add_burn_row(self, burn: Burn | None = None, *, enabled: bool | None = None) -> None:
+        default_time = min(1800.0, max(0.0, self.duration_hours.value() * 1800.0))
+        burn = burn or Burn(default_time, np.array([0.0, 10.0, 0.0]), "RTN", "New maneuver")
+        enabled = burn.enabled if enabled is None else enabled
         row = self.burn_table.rowCount()
         self.burn_table.insertRow(row)
-        values = [
-            f"{burn.epoch_s:g}", burn.frame,
-            f"{burn.vector_m_s[0]:g}", f"{burn.vector_m_s[1]:g}", f"{burn.vector_m_s[2]:g}", burn.label,
-        ]
-        for column, value in enumerate(values):
-            self.burn_table.setItem(row, column, QTableWidgetItem(value))
 
-    def _remove_selected_burn(self) -> None:
-        rows = sorted({index.row() for index in self.burn_table.selectedIndexes()}, reverse=True)
+        enabled_box = QCheckBox()
+        enabled_box.setChecked(enabled)
+        enabled_box.installEventFilter(self)
+        self.burn_table.setCellWidget(row, 0, enabled_box)
+
+        time_box = self._make_maneuver_spin(0.0, 100_000_000.0, burn.epoch_s, 3)
+        self.burn_table.setCellWidget(row, 1, time_box)
+
+        frame_box = QComboBox()
+        frame_box.addItem("RTN", "RTN")
+        frame_box.addItem("ECI", "ECI")
+        self._set_combo_data(frame_box, burn.frame)
+        frame_box.installEventFilter(self)
+        self.burn_table.setCellWidget(row, 2, frame_box)
+
+        for column, component in enumerate(burn.vector_m_s, start=3):
+            self.burn_table.setCellWidget(row, column, self._make_maneuver_spin(-1_000_000.0, 1_000_000.0, float(component)))
+
+        magnitude_item = QTableWidgetItem()
+        magnitude_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        self.burn_table.setItem(row, 6, magnitude_item)
+
+        label_box = QLineEdit(burn.label)
+        label_box.installEventFilter(self)
+        self.burn_table.setCellWidget(row, 7, label_box)
+        self._refresh_manual_row_properties()
+        self._refresh_manual_magnitudes()
+        self.burn_table.setCurrentCell(row, 6)
+        self.burn_table.selectRow(row)
+
+    @Slot()
+    def add_manual_maneuver(self) -> None:
+        self.maneuver_mode_combo.setCurrentIndex(self.maneuver_mode_combo.findData(False))
+        self._add_burn_row()
+
+    def _selected_manual_rows(self) -> list[int]:
+        rows = {index.row() for index in self.burn_table.selectionModel().selectedRows()}
+        if not rows and self.burn_table.currentRow() >= 0:
+            rows.add(self.burn_table.currentRow())
+        return sorted(rows)
+
+    @Slot()
+    def _duplicate_selected_burn(self) -> None:
+        rows = self._selected_manual_rows()
+        if not rows:
+            QMessageBox.information(self, "No maneuver selected", "Select a maneuver row before duplicating it.")
+            return
+        copies = []
+        all_burns = []
+        for row in range(self.burn_table.rowCount()):
+            enabled_widget = self.burn_table.cellWidget(row, 0)
+            burn = self._manual_burn_from_row(row)
+            all_burns.append((burn, enabled_widget.isChecked() if enabled_widget is not None else True))
         for row in rows:
+            burn, enabled = all_burns[row]
+            copies.append(
+                (
+                    Burn(
+                        burn.epoch_s,
+                        burn.vector_m_s.copy(),
+                        burn.frame,
+                        f"{burn.label} copy",
+                        enabled=enabled,
+                    ),
+                    enabled,
+                )
+            )
+        for burn, enabled in copies:
+            self._add_burn_row(burn, enabled=enabled)
+
+    def _manual_burn_from_row(self, row: int) -> Burn:
+        time_box = self.burn_table.cellWidget(row, 1)
+        frame_box = self.burn_table.cellWidget(row, 2)
+        component_boxes = [self.burn_table.cellWidget(row, column) for column in range(3, 6)]
+        label_box = self.burn_table.cellWidget(row, 7)
+        if any(widget is None for widget in [time_box, frame_box, *component_boxes, label_box]):
+            raise ValueError(f"Maneuver row {row + 1} is incomplete.")
+        return Burn(
+            epoch_s=float(time_box.value()),
+            frame=str(frame_box.currentData()),
+            vector_m_s=np.asarray([box.value() for box in component_boxes], dtype=float),
+            label=label_box.text().strip() or f"Maneuver {row + 1}",
+            enabled=(self.burn_table.cellWidget(row, 0).isChecked() if self.burn_table.cellWidget(row, 0) else True),
+        )
+
+    @Slot()
+    def _remove_selected_burn(self) -> None:
+        rows = self._selected_manual_rows()
+        if not rows:
+            QMessageBox.information(self, "No maneuver selected", "Select one or more maneuver rows before removing them.")
+            return
+        for row in reversed(rows):
             self.burn_table.removeRow(row)
+        self._refresh_manual_row_properties()
+        self._refresh_manual_magnitudes()
+
+    def _burns_from_solution(self, solution: TrajectorySolution) -> list[Burn]:
+        maneuvers = solution.metadata.get("maneuvers", [])
+        if maneuvers:
+            return [Burn.from_dict(item) for item in maneuvers]
+        labels = list(solution.metadata.get("burn_labels", []))
+        return [
+            Burn(
+                float(epoch),
+                np.asarray(delta_v, dtype=float),
+                "ECI",
+                labels[index] if index < len(labels) else f"Maneuver {index + 1}",
+            )
+            for index, (epoch, delta_v) in enumerate(
+                zip(solution.maneuver_times_s, solution.maneuver_delta_v_eci_m_s, strict=True)
+            )
+        ]
+
+    def _populate_automatic_solution_table(self, solution: TrajectorySolution) -> None:
+        burns = self._burns_from_solution(solution)
+        performance = list(solution.metadata.get("burn_performance", []))
+        self.auto_solution_table.setRowCount(0)
+        for row, burn in enumerate(burns):
+            self.auto_solution_table.insertRow(row)
+            perf = performance[row] if row < len(performance) else {}
+            duration = perf.get("estimated_full_thrust_duration_s")
+            values = [
+                f"{burn.epoch_s:,.3f}",
+                burn.frame,
+                f"{burn.vector_m_s[0]:,.6f}",
+                f"{burn.vector_m_s[1]:,.6f}",
+                f"{burn.vector_m_s[2]:,.6f}",
+                f"{float(perf.get('delta_v_m_s', np.linalg.norm(burn.vector_m_s))):,.6f}",
+                f"{float(perf.get('propellant_used_kg', 0.0)):,.6f}",
+                "Unavailable" if duration is None else f"{float(duration):,.3f}",
+                burn.label,
+            ]
+            for column, value in enumerate(values):
+                self.auto_solution_table.setItem(row, column, QTableWidgetItem(value))
+        self.copy_auto_button.setEnabled(bool(burns))
+
+    @Slot()
+    def copy_automatic_solution_to_manual(self) -> None:
+        if self.solution is None or not self.solution.metadata.get("intercept_planned"):
+            QMessageBox.information(self, "No automatic solution", "Run an automatic rendezvous before copying its maneuvers.")
+            return
+        burns = self._burns_from_solution(self.solution)
+        self.maneuver_mode_combo.setCurrentIndex(self.maneuver_mode_combo.findData(False))
+        self.burn_table.setRowCount(0)
+        for burn in burns:
+            self._add_burn_row(burn)
+        self.statusBar().showMessage("Automatic burns copied to the editable manual maneuver plan")
+
+    @Slot()
+    def run_automatic_intercept(self) -> None:
+        self.maneuver_mode_combo.setCurrentIndex(self.maneuver_mode_combo.findData(True))
+        self.run_simulation()
+
+    @Slot()
+    def run_manual_plan(self) -> None:
+        self.maneuver_mode_combo.setCurrentIndex(self.maneuver_mode_combo.findData(False))
+        self.run_simulation()
 
     @Slot()
     def run_simulation(self) -> None:
@@ -536,7 +881,10 @@ class MainWindow(QMainWindow):
     def _simulation_complete(self, result: object) -> None:
         self.solution = result
         self._render_solution(result)
+        if result.metadata.get("intercept_planned"):
+            self._populate_automatic_solution_table(result)
         self._update_result_summary()
+        self._update_comparison_table()
         self.progress_bar.setValue(100)
         self.progress_label.setText("Complete")
         self.statusBar().showMessage("Trajectory complete — magenta arc is the propagated chaser flight path")
@@ -565,7 +913,7 @@ class MainWindow(QMainWindow):
         for name in (
             "Target reference orbit", "Chaser reference orbit", "Target traveled path", "Chaser flight path",
             "Target spacecraft", "Chaser spacecraft", "Departure marker", "Final target marker", "Final chaser marker",
-            "Rendezvous marker",
+            "Rendezvous marker", "Comparison flight path",
         ):
             self.plotter.remove_actor(name, reset_camera=False)
         for index in range(100):
@@ -590,6 +938,14 @@ class MainWindow(QMainWindow):
             name="Target traveled path",
             connected=True,
         )
+        if self.baseline_solution is not None:
+            self.plotter.add_lines(
+                self.baseline_solution.chaser_position_eci_m / 1000.0,
+                color="#73e2a7",
+                width=3,
+                name="Comparison flight path",
+                connected=True,
+            )
         self.plotter.add_lines(
             solution.chaser_position_eci_m / 1000.0,
             color="#d36bff",
@@ -616,8 +972,13 @@ class MainWindow(QMainWindow):
             color="#d36bff",
             name="Final chaser marker",
         )
-        if solution.final_separation_m < 1_000.0:
-            rendezvous_position = 0.5 * (solution.chaser_position_eci_m[-1] + solution.target_position_eci_m[-1]) / 1000.0
+        rendezvous_index = solution.rendezvous_index
+        if solution.rendezvous_separation_m < 1_000.0:
+            rendezvous_position = (
+                0.5
+                * (solution.chaser_position_eci_m[rendezvous_index] + solution.target_position_eci_m[rendezvous_index])
+                / 1000.0
+            )
             self.plotter.add_mesh(
                 pv.Sphere(radius=52.0, center=rendezvous_position),
                 color="#73e2a7",
@@ -674,7 +1035,6 @@ class MainWindow(QMainWindow):
     def _update_result_summary(self) -> None:
         if self.solution is None:
             return
-        total_delta_v = float(np.linalg.norm(self.solution.maneuver_delta_v_eci_m_s, axis=1).sum()) if self.solution.maneuver_times_s.size else 0.0
         burn_rows_parts: list[str] = []
         for item in self.solution.metadata.get("burn_performance", []):
             duration = item.get("estimated_full_thrust_duration_s")
@@ -685,24 +1045,114 @@ class MainWindow(QMainWindow):
                 f"estimated full-thrust duration {duration_text}</li>"
             )
         burn_rows = "".join(burn_rows_parts)
-        intercept_status = "Automatically targeted rendezvous" if self.solution.metadata.get("intercept_planned") else "Manual maneuver propagation"
+        intercept_planned = bool(self.solution.metadata.get("intercept_planned"))
+        intercept_status = "Automatically targeted Lambert rendezvous" if intercept_planned else "Manual maneuver propagation"
+        design_details = ""
+        if intercept_planned:
+            design_details = (
+                f"<p><b>Departure time:</b> {float(self.solution.metadata.get('intercept_departure_time_s', 0.0)) / 3600.0:,.4f} h</p>"
+                f"<p><b>Transfer time:</b> {float(self.solution.metadata.get('intercept_transfer_time_s', self.solution.duration_s)) / 3600.0:,.4f} h</p>"
+                f"<p><b>Lambert solution:</b> {self.solution.metadata.get('intercept_direction', 'unknown')}, "
+                f"{self.solution.metadata.get('intercept_branch', 'unknown')}</p>"
+            )
         self.result_summary.setHtml(
             f"<h2>{self.mission.name}</h2>"
             f"<p><b>Mode:</b> {intercept_status}</p>"
             f"<p><b>Backend:</b> {self.solution.metadata.get('backend', 'unknown')}</p>"
             f"<p><b>Duration:</b> {self.solution.duration_s / 3600.0:,.3f} h</p>"
+            f"{design_details}"
             f"<p><b>Output samples:</b> {self.solution.time_s.size:,}</p>"
             f"<p><b>Maneuvers:</b> {self.solution.maneuver_times_s.size}</p>"
-            f"<p><b>Total impulsive Δv:</b> {total_delta_v:,.6f} m/s</p>"
-            f"<p><b>Propellant used:</b> {self.solution.metadata.get('propellant_used_kg', 0.0):,.6f} kg</p>"
+            f"<p><b>Total impulsive Δv:</b> {self.solution.total_delta_v_m_s:,.6f} m/s</p>"
+            f"<p><b>Propellant used:</b> {self.solution.propellant_used_kg:,.6f} kg</p>"
+            f"<p><b>Rendezvous separation:</b> {self.solution.rendezvous_separation_m:,.6f} m</p>"
+            f"<p><b>Rendezvous relative speed:</b> {self.solution.rendezvous_relative_speed_m_s:,.9f} m/s</p>"
             f"<p><b>Final separation:</b> {self.solution.final_separation_m:,.6f} m</p>"
             f"<p><b>Final relative speed:</b> {self.solution.final_relative_speed_m_s:,.9f} m/s</p>"
             f"<ul>{burn_rows}</ul>"
-            "<p><b>Model note:</b> Milestone 1 uses ideal impulsive maneuvers. Thrust changes the estimated burn duration, "
-            "while mass and specific impulse change propellant use. A later finite-thrust milestone will make thrust and mass "
-            "alter the trajectory itself.</p>"
-            "<p>The magenta polyline is built directly from every chaser position in this saved result.</p>"
+            "<p><b>Model note:</b> Milestone 2 uses ideal impulsive maneuvers. Thrust changes the estimated burn duration, "
+            "while mass and specific impulse change propellant use. Continuous electric thrust is introduced in a later milestone.</p>"
+            "<p>The magenta polyline is built directly from every chaser position in this result. A saved comparison baseline "
+            "is rendered in green.</p>"
         )
+
+    def _metric_values(self, solution: TrajectorySolution, label: str) -> list[str]:
+        return [
+            f"{solution.duration_s / 3600.0:,.6f}",
+            f"{solution.total_delta_v_m_s:,.6f}",
+            f"{solution.propellant_used_kg:,.6f}",
+            f"{solution.rendezvous_separation_m:,.6f}",
+            f"{solution.rendezvous_relative_speed_m_s:,.9f}",
+            f"{solution.final_separation_m:,.6f}",
+            f"{solution.final_relative_speed_m_s:,.9f}",
+            label,
+        ]
+
+    def _set_comparison_row(self, row: int, values: list[str]) -> None:
+        for column, value in enumerate(values):
+            self.comparison_table.setItem(row, column, QTableWidgetItem(value))
+
+    def _update_comparison_table(self) -> None:
+        self.comparison_table.clearContents()
+        if self.baseline_solution is not None:
+            self._set_comparison_row(0, self._metric_values(self.baseline_solution, self.baseline_label))
+        if self.solution is not None:
+            current_label = "Automatic Lambert" if self.solution.metadata.get("intercept_planned") else "Manual plan"
+            self._set_comparison_row(1, self._metric_values(self.solution, current_label))
+        if self.baseline_solution is None or self.solution is None:
+            return
+        comparison = compare_trajectories(
+            self.baseline_solution,
+            self.solution,
+            baseline_label=self.baseline_label,
+            candidate_label="Current",
+        )
+        delta_values = [
+            f"{comparison.delta('duration_s') / 3600.0:+,.6f}",
+            f"{comparison.delta('total_delta_v_m_s'):+,.6f}",
+            f"{comparison.delta('propellant_used_kg'):+,.6f}",
+            f"{comparison.delta('rendezvous_separation_m'):+,.6f}",
+            f"{comparison.delta('rendezvous_relative_speed_m_s'):+,.9f}",
+            f"{comparison.delta('final_separation_m'):+,.6f}",
+            f"{comparison.delta('final_relative_speed_m_s'):+,.9f}",
+            "Candidate minus baseline",
+        ]
+        self._set_comparison_row(2, delta_values)
+
+    @Slot()
+    def set_current_as_baseline(self) -> None:
+        if self.solution is None:
+            QMessageBox.information(self, "No current trajectory", "Run or load a trajectory before setting a baseline.")
+            return
+        self.baseline_solution = self.solution
+        self.baseline_label = (
+            "Automatic Lambert" if self.solution.metadata.get("intercept_planned") else "Manual plan"
+        )
+        self._update_comparison_table()
+        self._render_solution(self.solution)
+        self.statusBar().showMessage("Current trajectory saved as the green comparison baseline")
+
+    @Slot()
+    def clear_baseline(self) -> None:
+        self.baseline_solution = None
+        self.baseline_label = "Baseline"
+        self._update_comparison_table()
+        if self.solution is not None:
+            self._render_solution(self.solution)
+
+    @Slot()
+    def load_baseline_result(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Load baseline trajectory", "", "Trajectory result (*.npz)")
+        if not path:
+            return
+        try:
+            self.baseline_solution = TrajectorySolution.load_npz(path)
+            self.baseline_label = Path(path).stem
+            self._update_comparison_table()
+            if self.solution is not None:
+                self._render_solution(self.solution)
+        except Exception as exc:
+            QMessageBox.critical(self, "Could not load baseline", str(exc))
 
     @Slot()
     def save_mission(self) -> None:
@@ -744,7 +1194,10 @@ class MainWindow(QMainWindow):
         try:
             self.solution = TrajectorySolution.load_npz(path)
             self._render_solution(self.solution)
+            if self.solution.metadata.get("intercept_planned"):
+                self._populate_automatic_solution_table(self.solution)
             self._update_result_summary()
+            self._update_comparison_table()
         except Exception as exc:
             QMessageBox.critical(self, "Could not load result", str(exc))
 
